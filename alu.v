@@ -54,10 +54,10 @@ always @(*) begin
 		out = $signed(a) >>> b[4:0];
 	end
 	slt: begin
-		out = {30'b0, lt};
+		out = {31'b0, lt};
 	end
 	sltu: begin
-		out = {30'b0, ltu};
+		out = {31'b0, ltu};
 	end
 	lui: begin
 		out = b;
