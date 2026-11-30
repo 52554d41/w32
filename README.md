@@ -5,4 +5,5 @@ rv32i + zmmul + clmul
 ### Details
 Output interface of core is ahb-lite. 
 Currently supports only nonseq mode. 
-1 interrupt is available on core, it can be extended with Controller, later
+1 interrupt is available on core. (it should be easy to add interrupt controller)
+It is tested on Altera Cyclone4 platform chip. Due to limitations of Altera software, core has to be moved to systemverilog.
