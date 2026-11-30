@@ -51,7 +51,7 @@ always @(*) begin
 		out = a >> b[4:0];
 	end
 	ars: begin
-		out = a >>> b[4:0];
+		out = $signed(a) >>> b[4:0];
 	end
 	slt: begin
 		out = {30'b0, lt};
