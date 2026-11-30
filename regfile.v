@@ -17,14 +17,12 @@ always @(posedge clk) begin
 		end
 		rs1 <= 32'd0;
 		rs2 <= 32'd0;
-		led <= 5'd0;
 	end else begin
 		if (reg_ws && (|rdid)) begin
 			regs[rdid] <= rd;
 		end
 		rs1 <= regs[rs1id];
 		rs2 <= regs[rs2id];
-		led <= regs[10][4:0];
 	end
 end
 
