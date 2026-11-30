@@ -420,17 +420,7 @@ ahb_sram a2(
 	.HTRANS(HTRANS),
 	.HWRITE(HWRITE)
 );
-	/*ram_core ram1 (
-		.clk(clk),
-		.mem_rs((ram & mem_rs)),
-		.mem_ws((ram & mem_ws)),
-		.ifetch(ifetch),
-		.load_store_ctrl(instr[14:12]),
-		.mem_addr(mem_addr),
-		.din(rs2),
-		.dout_ext(mem_dout_ext)
-	);*/
-	
+
 	ireg ireg1 (
 		.clk(clk),
 		.reset(reset),
