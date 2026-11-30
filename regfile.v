@@ -7,28 +7,27 @@ module regfile (
 	input wire [31:0] rd,
 	input wire reg_ws,
 	output reg [31:0] rs1,
-	output reg [31:0] rs2,
+	output reg [31:0] rs2
 );
 
-reg [31:0] regs [0:31];
-integer i = 0;
-initial begin
-    for (i = 0; i < 32; i = i + 1) begin
-        regs[i] = 32'd0;
-    end
-    rs1 = 32'd0;
-    rs2 = 32'd0;
-end
-
 always @(posedge clk) begin
-	if (reg_ws & (|rdid)) begin
-		regs[rdid] = rd;
+	if (reset) begin
+		for (i = 0; i < 32; i = i + 1) begin
+			regs[i] <= 32'd0;
+		end
+		rs1 <= 32'd0;
+		rs2 <= 32'd0;
+		led <= 5'd0;
+	end else begin
+		if (reg_ws && (|rdid)) begin
+			regs[rdid] <= rd;
+		end
+		rs1 <= regs[rs1id];
+		rs2 <= regs[rs2id];
+		led <= regs[10][4:0];
 	end
-	rs1 = regs[rs1id];
-	rs2 = regs[rs2id];
 end
 
 endmodule
-
 
 
