@@ -1,4 +1,4 @@
-`default_nettype none
+`default_nettype wire
 module mux_1b (
 	input wire sel,
 	input wire [31:0] in_1,
@@ -79,174 +79,270 @@ endmodule
 
 
 
-module ahb_test
-(
-	input wire [31:0] mem_addr,
-	input wire [31:0] din, 
-	input wire mem_ws, mem_rs, ifetch,
-	input wire [2:0] load_store_ctrl,
-	input wire HCLK, HRESETn, HREADY, HRESP,
-	input wire [31:0] HRDATA,
-	output reg [31:0] HADDR,
-	output reg [31:0] HWDATA,
-	output reg [1:0] HSIZE,
-	output reg [1:0] HTRANS,
-	output reg HWRITE,
-	output wire [31:0] dout_ext
+module ahb_test (
+    input  logic [31:0] mem_addr,
+    input  logic [31:0] din,
+    input  logic        mem_ws,
+    input  logic        mem_rs,
+    input  logic        ifetch,
+    input  logic [2:0]  load_store_ctrl,
+    input  logic        HCLK,
+    input  logic        HRESETn,
+    input  logic        HREADY,
+    input  logic        HRESP,
+    input  logic [31:0] HRDATA,
+    output logic [31:0] HADDR,
+    output logic [31:0] HWDATA,
+    output logic [1:0]  HSIZE,
+    output logic [1:0]  HTRANS,
+    output logic        HWRITE,
+    output logic [31:0] dout_ext,
+    output logic        bus_busy,
+    output logic        bus_error
 );
-	wire [31:0] dout = HRDATA;
-	wire [15:0] load_halfword = mem_addr[1] ? dout[31:16] : dout[15:0];
-   wire [7:0] load_byte = mem_addr[0] ? load_halfword[15:8] : load_halfword[7:0];
-	wire mem_byteaccess = (load_store_ctrl[1:0] == 2'b00);
-	wire mem_halfwordaccess = (load_store_ctrl[1:0] == 2'b01);
-	wire load_sign = !load_store_ctrl[2] & (mem_byteaccess ? load_byte[7] : load_halfword[15]);
-	wire [31:0] load_data =  mem_byteaccess ? {{24{load_sign}}, load_byte} :
-	mem_halfwordaccess ? {{16{load_sign}}, load_halfword} :
-	dout;
-	
-	assign dout_ext = ifetch ? HRDATA : load_data;
-	
-	localparam init = 0;
-	localparam wr1 = 1;
-	localparam wr2 = 2;
-	localparam rr1 = 3;
-	
-	wire [1:0] size = ifetch ? 2'b10 : load_store_ctrl[1:0];
-	
-	reg [1:0] state = init;
-	reg [1:0] next_state;
-	
-	
-	
-	always @(posedge HCLK or negedge HRESETn) begin
-	if (!HRESETn) begin
-			state <= init;
-	end else begin
-	state <= next_state;
-		case (state)
-		init: begin
-			HADDR <= 0;
-			HWRITE <= 0;
-			HSIZE[1:0] <= 2'b00;
-			HTRANS <= 2'b00;
-			HWDATA <= 0;
-		end
-		wr1: begin
-			HADDR <= mem_addr;
-			HWRITE <= 1;
-			HSIZE[1:0] <= size;
-			HTRANS <= 2'b10;
-		end
-		wr2: begin
-			HWDATA <= din;
-		end
-		rr1: begin
-			HADDR <= mem_addr;
-			HWRITE <= 0;
-			HSIZE[1:0] <= size;
-			HTRANS <= 2'b10;
-		end
-		endcase
-	end
-	end
-	
-	always @(*) begin
-		if (!HRESETn) begin
-		next_state = init;
-		end else begin
-		next_state = state;
-		case (state)
-		init: begin
-			if ((mem_rs | mem_ws) & !mem_addr[13]) begin
-				if (mem_ws) begin
-					next_state = wr1;
-				end else if (mem_rs) begin
-					next_state = rr1;
-				end
-			end
-		end
-		wr1: begin
-			next_state = wr2;
-		end
-		wr2: begin
-			if (HREADY) begin
-				next_state = init;
-			end
-		end
-		rr1: begin
-			if (HREADY) begin
-				next_state = init;
-			end
-		end
-		endcase
-		end
-	end
-endmodule
+    localparam logic [1:0] HTRANS_IDLE   = 2'b00;
+    localparam logic [1:0] HTRANS_NONSEQ = 2'b10;
+
+    typedef enum logic [1:0] {
+        ST_IDLE,
+        ST_ADDR,
+        ST_DATA
+    } state_t;
+
+    state_t state, next_state;
+
+    logic [31:0] data_addr_q;
+    logic [31:0] data_wdata_q;
+    logic [2:0]  data_ls_ctrl_q;
+    logic        data_write_q;
+    logic        data_ifetch_q;
+    logic [31:0] rdata_q;
+    logic        error_q;
+
+    logic        req_valid;
+    logic        req_write;
+    logic [1:0]  req_size;
+    logic [31:0] req_wdata;
+
+    assign req_valid = (mem_rs | mem_ws | ifetch) && !mem_addr[13];
+    assign req_write = mem_ws;
+    assign req_size  = ifetch ? 2'b10 : load_store_ctrl[1:0];
+
+  
+    always_comb begin
+        case (req_size)
+            2'b00: begin
+                case (mem_addr[1:0])
+                    2'b00:   req_wdata = {24'b0, din[7:0]};
+                    2'b01:   req_wdata = {16'b0, din[7:0], 8'b0};
+                    2'b10:   req_wdata = {8'b0, din[7:0], 16'b0};
+                    default: req_wdata = {din[7:0], 24'b0};
+                endcase
+            end
+            2'b01:   req_wdata = mem_addr[1] ? {din[15:0], 16'b0} : {16'b0, din[15:0]};
+            default: req_wdata = din;
+        endcase
+    end
+
+    always_comb begin
+        next_state = state;
+        unique case (state)
+            ST_IDLE: begin
+                if (req_valid && HREADY) begin
+                    next_state = ST_ADDR;
+                end
+            end
+            ST_ADDR: begin
+                if (HREADY) begin
+                    next_state = ST_DATA;
+                end
+            end
+            ST_DATA: begin
+                if (HREADY) begin
+                    // Allow back-to-back single transfer if a new request is ready
+                    if (req_valid) next_state = ST_ADDR;
+                    else next_state = ST_IDLE;
+                end
+            end
+            default: next_state = ST_IDLE;
+        endcase
+    end
+
+    // Bus control outputs (address phase)
+    always_comb begin
+        HADDR  = 32'h0;
+        HWDATA = 32'h0;
+        HSIZE  = 2'b00;
+        HTRANS = HTRANS_IDLE;
+        HWRITE = 1'b0;
+
+        if (state == ST_ADDR) begin
+            HADDR  = data_addr_q;
+            HWRITE = data_write_q;
+            HSIZE  = data_ifetch_q ? 2'b10 : data_ls_ctrl_q[1:0];
+            HTRANS = HTRANS_NONSEQ;
+        end else if (state == ST_DATA && data_write_q) begin
+            HWDATA = data_wdata_q;
+        end
+    end
+
+    assign bus_busy  = (state != ST_IDLE);
+    assign bus_error = error_q;
+
+    // Sequential state and pipeline registers
+    always_ff @(posedge HCLK or negedge HRESETn) begin
+        if (!HRESETn) begin
+            state          <= ST_IDLE;
+            data_addr_q    <= 32'h0;
+            data_wdata_q   <= 32'h0;
+            data_ls_ctrl_q <= 3'b0;
+            data_write_q   <= 1'b0;
+            data_ifetch_q  <= 1'b0;
+            rdata_q        <= 32'h0;
+            error_q        <= 1'b0;
+        end else begin
+            state <= next_state;
+
+            // Capture request when starting an address phase
+            if ((state == ST_IDLE || (state == ST_DATA && HREADY)) && req_valid && HREADY) begin
+                data_addr_q    <= mem_addr;
+                data_wdata_q   <= req_wdata;
+                data_ls_ctrl_q <= load_store_ctrl;
+                data_write_q   <= req_write;
+                data_ifetch_q  <= ifetch;
+            end
+
+            // Capture read data and response at end of data phase
+            if (state == ST_DATA && HREADY) begin
+                if (!data_write_q) begin
+                    rdata_q <= HRDATA;
+                end
+                error_q <= HRESP;
+            end
+        end
+    end
+
+    // Read bypass
+    logic [31:0] read_word;
+    assign read_word = (state == ST_DATA && !data_write_q) ? HRDATA : rdata_q;
+
+    
+    logic [15:0] load_halfword;
+    logic [7:0]  load_byte;
+    logic        mem_byteaccess;
+    logic        mem_halfwordaccess;
+    logic        load_sign;
+    logic [31:0] load_data;
+
+    always_comb begin
+        load_halfword      = data_addr_q[1] ? read_word[31:16] : read_word[15:0];
+        load_byte          = data_addr_q[0] ? load_halfword[15:8] : load_halfword[7:0];
+        mem_byteaccess     = (data_ls_ctrl_q[1:0] == 2'b00);
+        mem_halfwordaccess = (data_ls_ctrl_q[1:0] == 2'b01);
+        load_sign          = !data_ls_ctrl_q[2] &&
+                             (mem_byteaccess ? load_byte[7] : load_halfword[15]);
+
+        if (mem_byteaccess) begin
+            load_data = {{24{load_sign}}, load_byte};
+        end else if (mem_halfwordaccess) begin
+            load_data = {{16{load_sign}}, load_halfword};
+        end else begin
+            load_data = read_word;
+        end
+    end
+
+    assign dout_ext = data_ifetch_q ? read_word : load_data;
+endmodule : ahb_test
+
 
 module ahb_sram (
-	input wire HCLK, HRESETn, 
-	output wire HREADY, HRESP,
-	output reg [31:0] HRDATA,
-	input wire [31:0] HADDR,
-	input wire [31:0] HWDATA,
-	input wire [1:0] HSIZE,
-	input wire [1:0] HTRANS,
-	input wire HWRITE
+    input  wire        HCLK,
+    input  wire        HRESETn,
+    output wire        HREADY,
+    output wire        HRESP,
+    output reg  [31:0] HRDATA,
+    input  wire [31:0] HADDR,
+    input  wire [31:0] HWDATA,
+    input  wire [1:0]  HSIZE,
+    input  wire [1:0]  HTRANS,
+    input  wire        HWRITE
 );
+    localparam int ADDR_W = $clog2(2048);
 
-	logic [3:0][7:0] ram[0:2047];
-	
-	initial begin
-	// PLACE OBJECT CODE IN THIS FILE if compiling with quartus
-	$readmemh("fw.bin", ram);
-	end
-	assign HRESP = 0;
-	wire [31:0] mem_wdata;
-	assign mem_wdata[7:0] = HWDATA[7:0];
-	assign mem_wdata[15: 8] = HADDR[0] ? HWDATA[7:0] : HWDATA[15:8];
-	assign mem_wdata[23:16] = HADDR[1] ? HWDATA[7:0] : HWDATA[23:16];
-	assign mem_wdata[31:24] = HADDR[0] ? HWDATA[7:0] : HADDR[1] ? HWDATA[15:8] : HWDATA[31:24];
-	
-	wire [3:0] mem_wmask = 
-	      HSIZE[1:0] == 2'b00 ?
-	            (HADDR[1] ?
-		          (HADDR[0] ? 4'b1000 : 4'b0100) :
-		          (HADDR[0] ? 4'b0010 : 4'b0001)
-                    ) :
-	      HSIZE[1:0] == 2'b01 ?
-	            (HADDR[1] ? 4'b1100 : 4'b0011) :
-              4'b1111;
-	reg w_wait = 0;
-	reg ready = 0;
-	assign HREADY = ready;
-	always_ff@(posedge HCLK) begin
-		if (!HRESETn) begin
-			w_wait <= 0;
-			ready <= 0;
-		end else if (HTRANS[1]) begin
-			if (HWRITE) begin
-				if (w_wait) begin
-				if(mem_wmask[0]) ram[HADDR[31:2]][0] <= mem_wdata[7:0];
-				if(mem_wmask[1]) ram[HADDR[31:2]][1] <= mem_wdata[15:8];
-				if(mem_wmask[2]) ram[HADDR[31:2]][2] <= mem_wdata[23:16];
-				if(mem_wmask[3]) ram[HADDR[31:2]][3] <= mem_wdata[31:24];
-				w_wait <= 0;
-				ready <= 1;
-				end else begin
-				w_wait <= 1;
-				end
-			end else begin
-				HRDATA <= ram[HADDR[31:2]];
-				ready <= 1;
-			end
-		end else begin
-			ready <= 0;
-		end
-	end
+    (* ramstyle = "M9K" *) logic [31:0] ram [0:2047];
+
+    initial begin
+        $readmemh("fw.bin", ram);
+    end
+
+    assign HRESP = 1'b0; // OKAY only
+
+    function automatic logic [3:0] make_wmask(
+        input logic [1:0] size,
+        input logic [1:0] low_addr
+    );
+        unique case (size)
+            2'b00: begin // Byte
+                unique case (low_addr)
+                    2'b00:   make_wmask = 4'b0001;
+                    2'b01:   make_wmask = 4'b0010;
+                    2'b10:   make_wmask = 4'b0100;
+                    default: make_wmask = 4'b1000;
+                endcase
+            end
+            2'b01:   make_wmask = low_addr[1] ? 4'b1100 : 4'b0011; // Halfword
+            default: make_wmask = 4'b1111; // Word
+        endcase
+    endfunction
+
+    
+    logic [ADDR_W-1:0] addr_q;
+    logic [3:0]        wmask_q;
+    logic              wr_data_phase_q;
+
+    wire transfer_valid = HREADY && HTRANS[1];
+    assign HREADY = !wr_data_phase_q;
+
+
+    always_ff @(posedge HCLK) begin
+        if (!HRESETn) begin
+            addr_q          <= '0;
+            wmask_q         <= 4'b0000;
+            wr_data_phase_q <= 1'b0;
+        end else begin
+            wr_data_phase_q <= 1'b0;
+            if (transfer_valid) begin
+                addr_q <= HADDR[ADDR_W+1:2];
+                if (HWRITE) begin
+                    wmask_q         <= make_wmask(HSIZE, HADDR[1:0]);
+                    wr_data_phase_q <= 1'b1;
+                end
+            end
+        end
+    end
+
+   
+    genvar b;
+    generate
+        for (b = 0; b < 4; b++) begin : gen_byte_lanes
+            always_ff @(posedge HCLK) begin
+                if (wr_data_phase_q && wmask_q[b]) begin
+                    ram[addr_q][8*b +: 8] <= HWDATA[8*b +: 8];
+                end
+            end
+        end
+    endgenerate
+
+
+    always_ff @(posedge HCLK) begin
+        if (transfer_valid && !HWRITE) begin
+            HRDATA <= ram[HADDR[ADDR_W+1:2]];
+        end
+    end
 
 endmodule : ahb_sram
 
-	
+
 
 module w32 (
 	input wire clk,
@@ -288,11 +384,11 @@ wire HWRITE;
 	wire [31:0] pc_in;
 	wire [31:0] pc_plus_4 = pc_out + 4;
 	wire [31:0] muldiv_out;
-	
+
 	wire eq;
 	wire ltu;
 	wire lt;
-	
+
 	wire [3:0] alu_op;
 	wire io = mem_addr[13];
 	wire ram = !io;
@@ -305,19 +401,19 @@ wire HWRITE;
 	wire [1:0] rwbdest;
 	wire alu_in_a;
 	wire [1:0] alu_in_b;
-	wire pc_src;
+	wire [1:0] pc_src;
 	wire muldiv_en;
 	wire muldiv_clr;
 	wire muldiv_ready;
-	
+
 	wire uart_valid = io & mem_ws & mem_addr[3];
    wire uart_ready;
-	
+
    wire [31:0] io_rdata = mem_addr[4] ? { 22'b0, !uart_ready, 9'b0} : 32'b0;
 	wire [31:0] mdrin = ram ? mem_dout_ext : io_rdata;
-	
+
 	mux_c ready (io, one, HREADY, HREADY_m);
-	
+
 	corescore_emitter_uart #(
     .clk_freq_hz(50000000),
     .baud_rate(115200)
@@ -329,13 +425,13 @@ wire HWRITE;
       .o_ready(uart_ready),
       .o_uart_tx(txd)
    );
-	
+
 	 always @(posedge clk) begin
       if(io & mem_ws & mem_addr[2]) begin
 	 leds <= rs2;
       end
    end
-	
+
 	cont cont1 (
 		.clk(clk),
 		.reset(reset),
@@ -359,7 +455,7 @@ wire HWRITE;
 		.muldiv_ready(muldiv_ready),
 		.HREADY(HREADY_m)
 	);
-	
+
 	mul_in muldiv1 (
 	.clk(clk),
 	.en(muldiv_en),
@@ -379,9 +475,9 @@ wire HWRITE;
 		.pc_in(pc_in),
 		.pc_out(pc_out)
 	);
-	
-	
-	
+
+
+
 	mux_1b inst_data (
 		.sel(ifetch),
 		.in_1(pc_out),
@@ -428,23 +524,23 @@ ahb_sram a2(
 		.in(mem_dout_ext),
 		.out(instr)
 	);
-	
+
 	dreg mdr1 (
 		.clk(clk),
 		.reset(reset),
 		.in(mdrin),
 		.out(mdr_out)
 	);
-	
+
 	mux_2b rwb (
 		.sel(rwbdest),
-		.in_1(alu_out_buf),
-		.in_2(mdr_out),
+		.in_1(alu_out),
+		.in_2(mdrin),
 		.in_3(pc_plus_4),
 		.in_4(muldiv_out),
 		.out(rd)
 	);
-	
+
 	regfile reg1 (
 		.clk(clk),
 		.reset(reset),
@@ -456,12 +552,12 @@ ahb_sram a2(
 		.rs1(rs1),
 		.rs2(rs2)
 	);
-	
+
 	immgen imm1 (
 		.instr(instr),
 		.imm_out(imm_out)
 	);
-	
+
 	alu_isel isel1 (
 		.isel_a(alu_in_a),
 		.isel_b(alu_in_b),
@@ -472,7 +568,7 @@ ahb_sram a2(
 		.out_a(alu_in_port_1),
 		.out_b(alu_in_port_2)
 	);
-	
+
 	alu alu1 (
 		.op(alu_op),
 		.a(alu_in_port_1),
@@ -482,19 +578,21 @@ ahb_sram a2(
 		.ltu(ltu),
 		.lt(lt)
 	);
-	
+
 	dreg aluout1 (
 		.clk(clk),
 		.reset(reset),
 		.in(alu_out),
 		.out(alu_out_buf)
 	);
-	
-	mux_1b pc_mux1 (
+
+	mux_2b pc_mux1 (
 		.sel(pc_src),
-		.in_1(alu_out_buf),
-		.in_2(pc_plus_4),
+		.in_1(pc_plus_4),
+		.in_2(alu_out_buf),
+		.in_3(alu_out),
+		.in_4({alu_out[31:1], 1'b0}),
 		.out(pc_in)
 	);
-	
+
 endmodule

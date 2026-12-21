@@ -1,5 +1,4 @@
 
-
 module cont (
 	input wire clk,
 	input wire reset,
@@ -21,7 +20,7 @@ module cont (
 	output wire [1:0] rwbdest,
 	output wire alu_in_a,
 	output wire [1:0] alu_in_b,
-	output wire pc_src,
+	output wire [1:0] pc_src,
 	output wire muldiv_en,
 	output wire muldiv_clr
 );
@@ -39,25 +38,31 @@ module cont (
 	
 	localparam fetch = 0;
 	localparam decode = 1;
+	localparam decode_wait = 16;
 	localparam execute = 2;
-	localparam rwb = 3;
-	localparam branch = 4;
-	localparam memacc = 5;
-	localparam memread_1 = 6;
-	localparam memread_2 = 7;
-	localparam memwrite_1 = 8;
-	localparam wait_mem = 9;
-	localparam state_halt = 10;
-	localparam state_reset = 11;
+	localparam branch = 3;
+	localparam memread_1 = 4;
+	localparam load_wait1 = 5;
+	localparam load_wait2 = 6;
+	localparam memwrite_1 = 7;
+	localparam store_wait1 = 8;
+	localparam store_wait2 = 9;
+	localparam fetch_wait1 = 10;
+	localparam fetch_wait2 = 11;
 	localparam muldiv1 = 12;
 	localparam muldiv2 = 13;
-	localparam muldivwb = 14;
-	localparam memwrite_2 = 15;
+	localparam state_halt = 14;
+	localparam state_reset = 15;
 	
 	localparam rwb_aluout = 2'b00;
 	localparam rwb_mem = 2'b01;
 	localparam rwb_pc = 2'b10;
 	localparam rwb_muldiv = 2'b11;
+	
+	localparam pcsrc_plus4 = 2'b00;
+	localparam pcsrc_alu_buf = 2'b01;
+	localparam pcsrc_alu = 2'b10;
+	localparam pcsrc_alu_lsb0 = 2'b11;
 	
 	reg [3:0] alu_op_int;
 	reg pc_ws_int;
@@ -71,7 +76,7 @@ module cont (
 	reg [1:0] rwbdest_int;
 	reg alu_in_a_int;
 	reg [1:0] alu_in_b_int;
-	reg pc_src_int;
+	reg [1:0] pc_src_int;
 	reg muldiv_en_int;
 	reg muldiv_clr_int;
 	
@@ -94,7 +99,7 @@ module cont (
 	assign muldiv_clr = muldiv_clr_int;
 	
 	reg [1:0] test = 3;
-	reg [3:0] state = fetch;
+	reg [4:0] state = fetch;
 	
 	always @(posedge clk) begin
 		if (reset) begin 
@@ -111,67 +116,60 @@ module cont (
 			state <= state_halt;
 		end
 		fetch: begin
-			if (HREADY) begin
-			state <= wait_mem;
-			end
+			state <= fetch_wait1;
 		end
-		wait_mem: begin
-			if (HREADY) begin
+		fetch_wait1: begin
+			state <= fetch_wait2;
+		end
+		fetch_wait2: begin
 			state <= decode;
-			end
 		end
 		decode: begin
+			state <= decode_wait;
+		end
+		decode_wait: begin
 			if (instr[6:0] == isLoad) begin
-				state <= memacc;
+				state <= memread_1;
 			end else if (instr[6:0] == isStore) begin
-				state <= memacc;
+				state <= memwrite_1;
 			end else if (instr[6:0] == isBranch) begin
 				state <= branch;
 			end else if ((instr[6:0] == isALUreg) & (instr[25])) begin
 				state <= muldiv1;
 			end else begin
-			state <= execute;
+				state <= execute;
 			end
 		end
 		execute: begin
-			state <= rwb;
+			state <= fetch;
 		end
 		muldiv1: begin
 			state <= muldiv2;
 		end
 		muldiv2: begin
 			if (muldiv_ready) begin
-				state <= muldivwb;
+				state <= fetch;
 			end
-		end
-		muldivwb: begin
-			state <= fetch;
-		end
-		rwb: begin
-			state <= fetch;
 		end
 		branch: begin
 			state <= fetch;
 		end
-		memacc: begin
-			state <= (instr[6:0] == isLoad) ? memread_1 : 
-						(instr[6:0] == isStore) ? memwrite_1 :
-						fetch;
-		end
 		memread_1: begin
-			if (HREADY) begin
-			state <= memread_2;
-			end
+			state <= load_wait1;
 		end
-		memread_2: begin
+		load_wait1: begin
+			state <= load_wait2;
+		end
+		load_wait2: begin
 			state <= fetch;
 		end
 		memwrite_1: begin
-			if (HREADY) begin
-			state <= memwrite_2;
-			end
+			state <= store_wait1;
 		end
-		memwrite_2: begin
+		store_wait1: begin
+			state <= store_wait2;
+		end
+		store_wait2: begin
 			state <= fetch;
 		end
 		default: begin
@@ -188,7 +186,7 @@ module cont (
 			alu_in_a_int = 0;
 			alu_in_b_int = 1;
 			alu_op_int = 0;
-			pc_src_int = 0;
+			pc_src_int = pcsrc_plus4;
 			pc_ws_int = 0;
 			ifetch_int = 0;
 			mem_rs_int = 0;
@@ -203,48 +201,28 @@ module cont (
 			halt = 0;
 		end
 		fetch: begin
-			reg_ws_int = 0;
-			mem_ws_int = 0;
-			rwbdest_int = 0;
-			alu_in_a_int = 0;
-			alu_in_b_int = 1;
-			alu_op_int = 0;
-			pc_src_int = 0;
-			pc_ws_int = 0;
 			ifetch_int = 1;
 			mem_rs_int = 1;
-			ir_ws_int = 0;
-			muldiv_en_int = 0;
-			muldiv_clr_int = 0;
 		end
-		wait_mem: begin
-			reg_ws_int = 0;
-			mem_ws_int = 0;
-			rwbdest_int = 0;
-			alu_in_a_int = 0;
-			alu_in_b_int = 1;
-			alu_op_int = 0;
-			pc_src_int = 0;
-			pc_ws_int = 0;
-			ifetch_int = 1;
-			mem_rs_int = 0;
+		fetch_wait1: begin
+		end
+		fetch_wait2: begin
 			ir_ws_int = 1;
 		end
 		decode: begin
-			pc_ws_int = 0;
-			mem_rs_int = 0;
-			ir_ws_int = 0;
-			ifetch_int = 1;
 			alu_in_a_int = 0;
 			alu_in_b_int = 2;
 			alu_op_int = 0;
 			mdr_ws_int = 1;
 			alu_out_ws_int = 1;
 		end
+		decode_wait: begin
+			alu_in_a_int = 0;
+			alu_in_b_int = 2;
+			alu_op_int = 0;
+			alu_out_ws_int = 1;
+		end
 		execute: begin
-		ir_ws_int = 0;
-		ifetch_int = 1;
-		pc_ws_int = 0;
 			case (instr[6:0])
 				isALUreg: begin
 					alu_in_a_int = 1;
@@ -283,6 +261,10 @@ module cont (
 							alu_op_int = 2;
 						end
 					endcase
+					reg_ws_int = 1;
+					rwbdest_int = rwb_aluout;
+					pc_ws_int = 1;
+					pc_src_int = pcsrc_plus4;
 				end
 				isALUimm: begin
 					alu_in_a_int = 1;
@@ -317,26 +299,46 @@ module cont (
 							alu_op_int = 2;
 						end
 					endcase
+					reg_ws_int = 1;
+					rwbdest_int = rwb_aluout;
+					pc_ws_int = 1;
+					pc_src_int = pcsrc_plus4;
 				end
 				isJAL: begin
 					alu_in_a_int = 0;
 					alu_in_b_int = 2;
 					alu_op_int = 0;
+					reg_ws_int = 1;
+					rwbdest_int = rwb_pc;
+					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu;
 				end
 				isJALR: begin
 					alu_in_a_int = 1;
 					alu_in_b_int = 2;
 					alu_op_int = 0;
+					reg_ws_int = 1;
+					rwbdest_int = rwb_pc;
+					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_lsb0;
 				end
 				isLUI: begin
 					alu_in_a_int = 1;
 					alu_in_b_int = 2;
 					alu_op_int = 10;
+					reg_ws_int = 1;
+					rwbdest_int = rwb_aluout;
+					pc_ws_int = 1;
+					pc_src_int = pcsrc_plus4;
 				end
 				isAUIPC: begin
 					alu_in_a_int = 0;
 					alu_in_b_int = 2;
 					alu_op_int = 0;
+					reg_ws_int = 1;
+					rwbdest_int = rwb_aluout;
+					pc_ws_int = 1;
+					pc_src_int = pcsrc_plus4;
 				end
 				isSYSTEM: begin
 					halt = 1;
@@ -351,148 +353,82 @@ module cont (
 		end
 		muldiv2: begin
 			muldiv_en_int = 0;
-		end
-		muldivwb: begin
-			ifetch_int = 1;
-			pc_src_int = 0;
-			reg_ws_int = 1;
-			pc_ws_int = 1;
-			rwbdest_int = rwb_muldiv;
-			//muldiv_clr_int = 1;
-		end
-		rwb: begin
-			ifetch_int = 1;
-			pc_src_int = 0;
-			reg_ws_int = 0;
-			pc_ws_int = 1;
-			case (instr[6:0])
-			isALUreg: begin
+			if (muldiv_ready) begin
 				reg_ws_int = 1;
-				rwbdest_int = rwb_aluout;
-			end
-			isALUimm: begin
-				reg_ws_int = 1;
-				rwbdest_int = rwb_aluout;
-			end
-			isJAL: begin
-				reg_ws_int = 1;
-				pc_src_int = 1;
+				rwbdest_int = rwb_muldiv;
 				pc_ws_int = 1;
-				rwbdest_int = rwb_pc;
+				pc_src_int = pcsrc_plus4;
 			end
-			isJALR: begin
-				reg_ws_int = 1;
-				pc_src_int = 1;
-				pc_ws_int = 1;
-				rwbdest_int = rwb_pc;
-			end
-			isLUI: begin
-				reg_ws_int = 1;
-				rwbdest_int = rwb_aluout;
-			end
-			isAUIPC: begin
-				reg_ws_int = 1;
-				rwbdest_int = rwb_aluout;
-			end
-			default: begin
-				rwbdest_int = rwb_aluout;
-			end
-			endcase
 		end
 		branch: begin
-		ifetch_int = 1;
 			alu_in_a_int = 1;
 			alu_in_b_int = 0;
 			alu_op_int = 1;
-			pc_src_int = 0;
+			pc_src_int = pcsrc_plus4;
 			pc_ws_int = 1;
 			if (instr[14:12] == 3'b000) begin
 				if (eq) begin
-					pc_src_int = 1;
-					pc_ws_int = 1;
-				end else begin
-					pc_src_int = 0;
-					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_buf;
 				end
 			end else if (instr[14:12] == 3'b001) begin
 				if (!eq) begin
-					pc_src_int = 1;
-					pc_ws_int = 1;
-				end else begin
-					pc_src_int = 0;
-					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_buf;
 				end
 			end else if (instr[14:12] == 3'b100) begin
 				if (lt) begin
-					pc_src_int = 1;
-					pc_ws_int = 1;
-				end else begin
-					pc_src_int = 0;
-					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_buf;
 				end
 			end else if (instr[14:12] == 3'b101) begin
 				if (eq | !lt) begin
-					pc_src_int = 1;
-					pc_ws_int = 1;
-				end else begin
-					pc_src_int = 0;
-					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_buf;
 				end
 			end else if (instr[14:12] == 3'b110) begin
 				if (ltu) begin
-					pc_src_int = 1;
-					pc_ws_int = 1;
-				end else begin
-					pc_src_int = 0;
-					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_buf;
 				end
 			end else if (instr[14:12] == 3'b111) begin
 				if (eq | !ltu) begin
-					pc_src_int = 1;
-					pc_ws_int = 1;
-				end else begin
-					pc_src_int = 0;
-					pc_ws_int = 1;
+					pc_src_int = pcsrc_alu_buf;
 				end
-			end else begin
-				pc_src_int = 0;
-				pc_ws_int = 1;
 			end
-		end
-		memacc: begin
-			ifetch_int = 0;
-			alu_in_a_int = 1;
-			alu_in_b_int = 2;
-			alu_op_int = 0;
-			reg_ws_int = 0;
 		end
 		memread_1: begin
 			alu_in_a_int = 1;
 			alu_in_b_int = 2;
 			alu_op_int = 0;
-			ifetch_int = 0;
 			mem_rs_int = 1;
-			reg_ws_int = 0;
 		end
-		memread_2: begin
-			mem_rs_int = 0;
-			pc_src_int = 0;
-			pc_ws_int = 1;
-			ifetch_int = 1;
+		load_wait1: begin
+			alu_in_a_int = 1;
+			alu_in_b_int = 2;
+			alu_op_int = 0;
+		end
+		load_wait2: begin
+			alu_in_a_int = 1;
+			alu_in_b_int = 2;
+			alu_op_int = 0;
 			reg_ws_int = 1;
 			rwbdest_int = rwb_mem;
+			pc_ws_int = 1;
+			pc_src_int = pcsrc_plus4;
 		end
 		memwrite_1: begin
 			alu_in_a_int = 1;
 			alu_in_b_int = 2;
 			alu_op_int = 0;
-			pc_src_int = 0;
-			ifetch_int = 0;
 			mem_ws_int = 1;
-			pc_ws_int = 0;
 		end
-		memwrite_2: begin
+		store_wait1: begin
+			alu_in_a_int = 1;
+			alu_in_b_int = 2;
+			alu_op_int = 0;
+		end
+		store_wait2: begin
+			alu_in_a_int = 1;
+			alu_in_b_int = 2;
+			alu_op_int = 0;
 			pc_ws_int = 1;
+			pc_src_int = pcsrc_plus4;
 		end
 		default: begin
 			halt = 1;
@@ -501,4 +437,3 @@ module cont (
 	end
 
 endmodule
-

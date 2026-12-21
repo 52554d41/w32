@@ -23,35 +23,37 @@ localparam shift = 1;
 
 always @(posedge clk) begin
 	if (en) begin
-		a[67:0] <= {mse, 34'b0};
-		s[67:0] <= {{~mse + 1}, 34'b0};
-		p[67:0] <= {34'b0, r, 1'b0};
-		cnt <= 0;
-		rd <= 0;
+		a      <= {mse, 34'b0};
+		s      <= {-mse, 34'b0};
+		p      <= {34'b0, r, 1'b0};
+		cnt    <= 6'd0;
+		state  <= add;
+		rd     <= 1'b0;
 	end else if (clr) begin
-		a[67:0] <= 0;
-		s[67:0] <= 0;
-		p[67:0] <= 0;
-		cnt <= 0;
-		rd <= 0;
-	end else if (!(cnt[5] & cnt[0])) begin
-		if (state) begin
-			p <= {p[67], p[67:1]};
-			cnt <= cnt + 1;
+		a      <= 68'd0;
+		s      <= 68'd0;
+		p      <= 68'd0;
+		cnt    <= 6'd0;
+		state  <= add;
+		rd     <= 1'b0;
+	end else if (cnt < 6'd33) begin
+		if (state == shift) begin
+			p     <= {p[67], p[67:1]};
+			cnt   <= cnt + 6'd1;
 			state <= add;
 		end else if (p[1:0] == 2'b01) begin
-			p <= p + a;
+			p     <= p + a;
 			state <= shift;
 		end else if (p[1:0] == 2'b10) begin
-			p <= p + s;
+			p     <= p + s;
 			state <= shift;
 		end else begin
-			p <= {p[67], p[67:1]};
-			cnt <= cnt + 1;
+			p     <= {p[67], p[67:1]};
+			cnt   <= cnt + 6'd1;
 			state <= add;
 		end
-	end else if (cnt[5] & cnt[0]) begin
-		rd <= 1;
+	end else begin
+		rd <= 1'b1;
 	end
 end
 
@@ -88,7 +90,3 @@ mul mul1 (
 );
 
 endmodule
-
-
-
-
