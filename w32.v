@@ -79,7 +79,10 @@ endmodule
 
 
 
-module ahb_test (
+module ahb_test #(
+    // Address bit that selects IO instead of RAM (mem_addr[IO_SEL_BIT] == 1 -> IO)
+    parameter IO_SEL_BIT = 13
+) (
     input  logic [31:0] mem_addr,
     input  logic [31:0] din,
     input  logic        mem_ws,
@@ -124,11 +127,11 @@ module ahb_test (
     logic [1:0]  req_size;
     logic [31:0] req_wdata;
 
-    assign req_valid = (mem_rs | mem_ws | ifetch) && !mem_addr[13];
+    assign req_valid = (mem_rs | mem_ws | ifetch) && !mem_addr[IO_SEL_BIT];
     assign req_write = mem_ws;
     assign req_size  = ifetch ? 2'b10 : load_store_ctrl[1:0];
 
-  
+
     always_comb begin
         case (req_size)
             2'b00: begin
@@ -226,7 +229,7 @@ module ahb_test (
     logic [31:0] read_word;
     assign read_word = (state == ST_DATA && !data_write_q) ? HRDATA : rdata_q;
 
-    
+
     logic [15:0] load_halfword;
     logic [7:0]  load_byte;
     logic        mem_byteaccess;
@@ -255,7 +258,10 @@ module ahb_test (
 endmodule : ahb_test
 
 
-module ahb_sram (
+module ahb_sram #(
+    // Depth of the SRAM in 32-bit words
+    parameter RAM_WORDS = 2048
+) (
     input  wire        HCLK,
     input  wire        HRESETn,
     output wire        HREADY,
@@ -267,9 +273,9 @@ module ahb_sram (
     input  wire [1:0]  HTRANS,
     input  wire        HWRITE
 );
-    localparam int ADDR_W = $clog2(2048);
+    localparam int ADDR_W = $clog2(RAM_WORDS);
 
-    (* ramstyle = "M9K" *) logic [31:0] ram [0:2047];
+    (* ramstyle = "M9K" *) logic [31:0] ram [0:RAM_WORDS-1];
 
     initial begin
         $readmemh("fw.bin", ram);
@@ -295,7 +301,7 @@ module ahb_sram (
         endcase
     endfunction
 
-    
+
     logic [ADDR_W-1:0] addr_q;
     logic [3:0]        wmask_q;
     logic              wr_data_phase_q;
@@ -321,7 +327,7 @@ module ahb_sram (
         end
     end
 
-   
+
     genvar b;
     generate
         for (b = 0; b < 4; b++) begin : gen_byte_lanes
@@ -344,7 +350,13 @@ endmodule : ahb_sram
 
 
 
-module w32 (
+module w32 #(
+	// Depth of the SRAM in 32-bit words (default 2048 = 8 KiB)
+	parameter RAM_WORDS = 2048,
+	// Address bit that selects IO instead of RAM; defaults to the first bit
+	// above the RAM range so RAM and IO never overlap.
+	parameter IO_SEL_BIT = $clog2(RAM_WORDS) + 2
+) (
 	input wire clk,
 	input wire RESET,
 	output reg [4:0] leds = 0,
@@ -390,7 +402,7 @@ wire HWRITE;
 	wire lt;
 
 	wire [3:0] alu_op;
-	wire io = mem_addr[13];
+	wire io = mem_addr[IO_SEL_BIT];
 	wire ram = !io;
 	wire pc_ws;
 	wire ifetch;
@@ -405,6 +417,38 @@ wire HWRITE;
 	wire muldiv_en;
 	wire muldiv_clr;
 	wire muldiv_ready;
+	wire muldiv_is_div;
+	wire muldiv_en_mul;
+	wire muldiv_en_div;
+	wire [31:0] mul_out;
+	wire [31:0] div_out;
+	wire mul_ready;
+	wire div_ready;
+
+	// CSR / trap signals
+	wire [11:0] csr_addr = instr[31:20];
+	wire [2:0]  csr_funct3 = instr[14:12];
+	wire [31:0] csr_rdata;
+	wire [31:0] csr_wdata;
+	wire [31:0] csr_operand;
+	wire        csr_illegal;
+	wire        csr_we;
+	wire        csr_rd_sel;
+	wire        trap;
+	wire [4:0]  trap_cause;
+	wire        mret;
+	wire [31:0] trap_pc;
+	wire [31:0] mret_pc;
+	wire [31:0] trap_tval;
+	wire [31:0] rd_final;
+	wire [31:0] pc_in_mux;
+
+	assign csr_operand = csr_funct3[2] ? {27'b0, instr[19:15]} : rs1;
+	assign csr_wdata = (csr_funct3[1:0] == 2'b01) ? csr_operand :
+	                   (csr_funct3[1:0] == 2'b10) ? (csr_rdata | csr_operand) :
+	                                                (csr_rdata & ~csr_operand);
+	assign trap_tval = (trap_cause == 5'd2) ? instr : 32'b0;
+	assign rd_final = csr_rd_sel ? csr_rdata : rd;
 
 	wire uart_valid = io & mem_ws & mem_addr[3];
    wire uart_ready;
@@ -453,19 +497,61 @@ wire HWRITE;
 		.muldiv_en(muldiv_en),
 		.muldiv_clr(muldiv_clr),
 		.muldiv_ready(muldiv_ready),
-		.HREADY(HREADY_m)
+		.HREADY(HREADY_m),
+		.csr_illegal(csr_illegal),
+		.csr_we(csr_we),
+		.csr_rd_sel(csr_rd_sel),
+		.trap(trap),
+		.trap_cause(trap_cause),
+		.mret(mret)
 	);
+
+	csr csr1 (
+		.clk(clk),
+		.reset(reset),
+		.csr_addr(csr_addr),
+		.csr_we(csr_we),
+		.csr_wdata(csr_wdata),
+		.csr_rdata(csr_rdata),
+		.csr_illegal(csr_illegal),
+		.trap(trap),
+		.trap_cause(trap_cause),
+		.trap_tval(trap_tval),
+		.trap_epc(pc_out),
+		.mret(mret),
+		.mtvec_out(trap_pc),
+		.mepc_out(mret_pc)
+	);
+
+	// funct3[2] distinguishes the multiply (000-011) and divide (100-111) groups
+	assign muldiv_is_div = instr[14];
+	assign muldiv_en_mul = muldiv_en & ~muldiv_is_div;
+	assign muldiv_en_div = muldiv_en &  muldiv_is_div;
 
 	mul_in muldiv1 (
 	.clk(clk),
-	.en(muldiv_en),
+	.en(muldiv_en_mul),
 	.clr(muldiv_clr),
 	.funct3(instr[14:12]),
 	.rs1(rs1),
 	.rs2(rs2),
-	.out(muldiv_out),
-	.ready(muldiv_ready)
+	.out(mul_out),
+	.ready(mul_ready)
 	);
+
+	div_in div1 (
+	.clk(clk),
+	.en(muldiv_en_div),
+	.clr(muldiv_clr),
+	.funct3(instr[14:12]),
+	.rs1(rs1),
+	.rs2(rs2),
+	.out(div_out),
+	.ready(div_ready)
+	);
+
+	assign muldiv_out = muldiv_is_div ? div_out : mul_out;
+	assign muldiv_ready = muldiv_is_div ? div_ready : mul_ready;
 
 
 	pc pc1 (
@@ -486,7 +572,9 @@ wire HWRITE;
 	);
 
 
-ahb_test a1(
+ahb_test #(
+		.IO_SEL_BIT(IO_SEL_BIT)
+) a1(
 		.mem_rs((ram & mem_rs)),
 		.mem_ws((ram & mem_ws)),
 		.ifetch(ifetch),
@@ -505,7 +593,9 @@ ahb_test a1(
 	.HWRITE(HWRITE)
 );
 
-ahb_sram a2(
+ahb_sram #(
+	.RAM_WORDS(RAM_WORDS)
+) a2(
 	.HCLK(clk),
 	.HRESETn(resetff2),
 	.HREADY(HREADY),
@@ -547,7 +637,7 @@ ahb_sram a2(
 		.rs1id(rs1id),
 		.rs2id(rs2id),
 		.rdid(rdid),
-		.rd(rd),
+		.rd(rd_final),
 		.reg_ws(reg_ws),
 		.rs1(rs1),
 		.rs2(rs2)
@@ -592,7 +682,9 @@ ahb_sram a2(
 		.in_2(alu_out_buf),
 		.in_3(alu_out),
 		.in_4({alu_out[31:1], 1'b0}),
-		.out(pc_in)
+		.out(pc_in_mux)
 	);
+
+	assign pc_in = trap ? trap_pc : (mret ? mret_pc : pc_in_mux);
 
 endmodule
